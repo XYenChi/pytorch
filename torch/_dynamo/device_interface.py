@@ -654,12 +654,11 @@ class CpuInterface(DeviceInterface):
 
     @staticmethod
     def raise_if_triton_unavailable(device: torch.types.Device = None) -> None:
-        import triton.backends
-
         from torch._dynamo.exc import TritonUnavailableError
+        from torch.utils._triton import _get_triton_cpu_backend
 
-        if "cpu" not in triton.backends.backends:
-            raise TritonUnavailableError("triton not built with the 'cpu' backend")
+        if _get_triton_cpu_backend() is None:
+            raise TritonUnavailableError("triton has no unambiguous CPU backend")
 
 
 class MpsInterface(DeviceInterface):
