@@ -101,14 +101,32 @@ def _device_supports_tensor_descriptor() -> bool:
     ) or has_triton_cpu_backend()
 
 
+def _get_triton_cpu_backend() -> Any | None:
+    if not has_triton_package():
+        return None
+
+    import triton.backends
+    from triton.backends.compiler import GPUTarget
+
+    if backend := triton.backends.backends.get("cpu"):
+        return backend
+
+    target = GPUTarget("cpu", 0, 0)
+    candidates = {}
+    for backend in triton.backends.backends.values():
+        if backend.compiler.supports_target(target):
+            candidates[(backend.compiler, backend.driver)] = backend
+
+    # Plugin names need not match target names. Do not choose an arbitrary
+    # provider when several distinct plugins support the CPU target.
+    if len(candidates) == 1:
+        return next(iter(candidates.values()))
+    return None
+
+
 @functools.cache
 def has_triton_cpu_backend() -> bool:
-    if has_triton_package():
-        import triton
-
-        return "cpu" in triton.backends.backends
-
-    return False
+    return _get_triton_cpu_backend() is not None
 
 
 @functools.cache

@@ -37,8 +37,10 @@ def skip_gpu_driver_setup():
 
 
 def set_driver_to_cpu():
+    from torch.utils._triton import _get_triton_cpu_backend
+
     driver = triton.runtime.driver
-    if backend := triton.backends.backends.get("cpu", None):
+    if backend := _get_triton_cpu_backend():
         if isinstance(driver.active, backend.driver):
             # Don't re-initialize backend if it is already active
             return
@@ -46,7 +48,7 @@ def set_driver_to_cpu():
         return
     # This can be a hard error once triton-cpu is merged into fbcode
     warnings.warn(
-        "Could not find an active CPU backend. Generated kernels will not be executable!"
+        "Could not select an unambiguous CPU backend. Generated kernels will not be executable!"
     )
 
 
