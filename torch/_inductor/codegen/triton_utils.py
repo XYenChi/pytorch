@@ -146,12 +146,12 @@ def triton_meta_device_props(device: torch.device) -> DeviceProperties:
     if device.type == "cpu":
         provider = get_triton_cpu_backend(
             require_riscv=config.cpu_backend == "riscv"
-            or config.triton_backend == "riscv"
+            or config.triton_riscv == "riscv"
         )
         if provider is not None:
             return props._replace(triton_backend=provider)
-    elif device.type == "cuda" and config.triton_backend in ("amd", "nvidia"):
-        return props._replace(triton_backend=config.triton_backend)
+    elif device.type == "cuda" and config.triton_riscv in ("amd", "nvidia"):
+        return props._replace(triton_backend=config.triton_riscv)
     return props
 
 

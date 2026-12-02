@@ -125,7 +125,7 @@ def validate_triton_provider(provider: str) -> None:
         return
     if provider not in ("amd", "nvidia"):
         raise ValueError(
-            f"Unknown triton_backend={provider!r}. Expected 'amd', 'nvidia' or 'riscv'."
+            f"Unknown triton_riscv={provider!r}. Expected 'amd', 'nvidia' or 'riscv'."
         )
     if has_triton_package():
         from triton.backends import backends

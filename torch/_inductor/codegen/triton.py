@@ -8095,8 +8095,8 @@ class TritonKernel(SIMDKernel[TritonCSEVariable]):
             if props.triton_backend == "riscv":
                 return "triton_helpers.set_driver_to_cpu('riscv')"
             return "triton_helpers.set_driver_to_cpu()"
-        if device_type == "cuda" and config.triton_backend in ("amd", "nvidia"):
-            return f"triton_helpers.set_driver_to_gpu({config.triton_backend!r})"
+        if device_type == "cuda" and config.triton_riscv in ("amd", "nvidia"):
+            return f"triton_helpers.set_driver_to_gpu({config.triton_riscv!r})"
         return "triton_helpers.set_driver_to_gpu()"
 
     @classmethod

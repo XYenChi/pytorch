@@ -99,7 +99,7 @@ class RiscvProviderTest(TestCase):
 
         x = torch.arange(97, dtype=torch.float32)
         compiled = torch.compile(
-            torch.add, fullgraph=True, options={"triton_backend": "riscv"}
+            torch.add, fullgraph=True, options={"triton_riscv": "riscv"}
         )
         actual, sources = run_and_get_code(compiled, x, x)
         self.assertEqual(actual, x + x)

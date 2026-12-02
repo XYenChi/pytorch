@@ -3392,7 +3392,7 @@ class rocm:
 
 # Select a Triton plugin by entry-point name. CPU tensors use riscv; CUDA
 # tensors use nvidia or amd (ROCm). None preserves per-device defaults.
-triton_backend: Literal["riscv", "amd", "nvidia"] | None = None
+triton_riscv: Literal["riscv", "amd", "nvidia"] | None = None
 
 # "riscv" selects the RISC-V Triton provider for CPU tensors.
 cpu_backend: Literal["cpp", "triton", "riscv", "halide", "pallas"] = "cpp"

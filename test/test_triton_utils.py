@@ -17,6 +17,15 @@ from torch.utils import _triton as triton_utils
 class TestTritonUtils(TestCase):
     hw_classification = HardwareClassification.GENERIC
 
+    def test_triton_riscv_option_name(self):
+        from torch._inductor import list_options
+
+        options = list_options()
+        self.assertIn("triton_riscv", options)
+        self.assertNotIn("triton_backend", options)
+        with self.assertRaisesRegex(ValueError, "Unknown triton_riscv="):
+            triton_utils.validate_triton_provider("unknown")
+
     @unittest.skipUnless(triton_utils.has_triton_package(), "requires triton")
     def test_select_riscv_cpu_provider(self):
         import triton.backends
@@ -61,7 +70,7 @@ class TestTritonUtils(TestCase):
             for name, hip in (("amd", "7.0"), ("nvidia", None)):
                 with (
                     mock.patch.object(torch.version, "hip", hip),
-                    config.patch(triton_backend=name),
+                    config.patch(triton_riscv=name),
                 ):
                     self.assertEqual(get_current_backend("cuda"), "triton")
                     self.assertEqual(
