@@ -3390,8 +3390,12 @@ class rocm:
     origami_topk: int = int(os.environ.get("TORCHINDUCTOR_ORIGAMI_TOPK", "6"))
 
 
-# Backend to use for CPU codegen either "cpp" or "triton" (experimental) or "halide" (experimental) or "pallas" (experimental)
-cpu_backend: Literal["cpp", "triton", "halide", "pallas"] = "cpp"
+# Select a Triton plugin by entry-point name. CPU tensors use riscv; CUDA
+# tensors use nvidia or amd (ROCm). None preserves per-device defaults.
+triton_backend: Literal["riscv", "amd", "nvidia"] | None = None
+
+# "riscv" selects the RISC-V Triton provider for CPU tensors.
+cpu_backend: Literal["cpp", "triton", "riscv", "halide", "pallas"] = "cpp"
 
 # Backend to use for CUDA codegen either
 # "triton", "halide" (experimental) or "pallas" (experimental)

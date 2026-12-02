@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import logging
 import os
+import platform
 from typing import Any, TYPE_CHECKING
 
 
@@ -101,14 +102,50 @@ def _device_supports_tensor_descriptor() -> bool:
     ) or has_triton_cpu_backend()
 
 
+def get_triton_cpu_backend(*, require_riscv: bool = False) -> str | None:
+    """Resolve the Triton provider for CPU tensors on this host."""
+    if has_triton_package():
+        from triton.backends import backends
+
+        if not require_riscv and "cpu" in backends:
+            return "cpu"
+        if "riscv" in backends and platform.machine().lower().startswith("riscv"):
+            return "riscv"
+    if require_riscv:
+        raise RuntimeError(
+            "Triton backend 'riscv' requires a RISC-V host and the Triton 'riscv' backend"
+        )
+    return None
+
+
+def validate_triton_provider(provider: str) -> None:
+    """Check an explicit Inductor provider against the installed Triton and hardware."""
+    if provider == "riscv":
+        get_triton_cpu_backend(require_riscv=True)
+        return
+    if provider not in ("amd", "nvidia"):
+        raise ValueError(
+            f"Unknown triton_backend={provider!r}. Expected 'amd', 'nvidia' or 'riscv'."
+        )
+    if has_triton_package():
+        from triton.backends import backends
+
+        import torch
+
+        if (
+            provider in backends
+            and torch.cuda.is_available()
+            and (torch.version.hip is not None) == (provider == "amd")
+        ):
+            return
+    raise RuntimeError(
+        f"Triton backend {provider!r} requires its registered plugin and a matching GPU"
+    )
+
+
 @functools.cache
 def has_triton_cpu_backend() -> bool:
-    if has_triton_package():
-        import triton
-
-        return "cpu" in triton.backends.backends
-
-    return False
+    return get_triton_cpu_backend() is not None
 
 
 @functools.cache
@@ -442,12 +479,14 @@ def has_triton_for_device(device: "str | torch.device") -> bool:
 
 
 @functools.cache
-def triton_backend() -> Any:
+def triton_backend(provider: str | None = None) -> Any:
+    from triton.backends import backends
     from triton.compiler.compiler import make_backend
     from triton.runtime.driver import driver
 
     try:
-        target = driver.active.get_current_target()
+        active = driver.active if provider is None else backends[provider].driver()
+        target = active.get_current_target()
         return make_backend(target)
     except (ImportError, OSError) as e:
         if _FAILED_TO_MAP_SEGMENT_FROM_SHARED_OBJECT in str(e):
@@ -474,10 +513,10 @@ def _extern_libs_key(backend: Any) -> str:
 
 
 @functools.cache
-def triton_hash_with_backend() -> str:
+def triton_hash_with_backend(provider: str | None = None) -> str:
     from torch._inductor.runtime.triton_compat import triton_key
 
-    backend = triton_backend()
+    backend = triton_backend(provider) if provider is not None else triton_backend()
     key = f"{triton_key()}-{backend.hash()}"
 
     # Hash is upper case so that it can't contain any Python keywords.

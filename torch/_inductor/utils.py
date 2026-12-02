@@ -5312,8 +5312,17 @@ def get_current_backend(device_type: str | None = None) -> str:
 
     if not device_type:
         device_type = V.graph.get_current_device_or_throw().type
+    if config.triton_backend is not None:
+        from torch.utils._triton import validate_triton_provider
+
+        provider = config.triton_backend
+        validate_triton_provider(provider)
+        if (device_type == "cpu" and provider == "riscv") or (
+            device_type == "cuda" and provider in ("amd", "nvidia")
+        ):
+            return "triton"
     if device_type == "cpu":
-        return config.cpu_backend
+        return "triton" if config.cpu_backend == "riscv" else config.cpu_backend
     elif device_type == "mps":
         return "mps"
     elif device_type == "xpu":

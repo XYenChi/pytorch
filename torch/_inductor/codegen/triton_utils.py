@@ -1,13 +1,15 @@
 # mypy: allow-untyped-defs
+import contextvars
 import functools
 import warnings
+from collections.abc import Callable
 from typing import Any
 
 import sympy
 
 import torch
 from torch.utils._sympy.symbol import symbol_is_type, SymT
-from torch.utils._triton import has_triton_block_ptr
+from torch.utils._triton import get_triton_cpu_backend, has_triton_block_ptr
 
 from .. import config
 from ..runtime.hints import AttrsDescriptorWrapper, DeviceProperties
@@ -98,6 +100,23 @@ def use_uint8_triton_storage_for_cuda_float8_e4m3fn(
     return DeviceProperties.create(device).cc < 89
 
 
+_meta_provider: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "inductor_triton_meta_provider", default=None
+)
+
+
+def inductor_meta_for_device(
+    build_meta: Callable[[], dict[str, Any]], device: DeviceProperties
+) -> dict[str, Any]:
+    # Template extensions override the zero-argument hook. Keep the selected
+    # provider scoped to this call, including nested code generation.
+    token = _meta_provider.set(device.triton_backend)
+    try:
+        return build_meta()
+    finally:
+        _meta_provider.reset(token)
+
+
 def triton_meta_device_props(device: torch.device) -> DeviceProperties:
     """DeviceProperties for a kernel's triton_meta, respecting compile-on-one-rank.
 
@@ -123,7 +142,17 @@ def triton_meta_device_props(device: torch.device) -> DeviceProperties:
 
     if _coor_enabled():
         device = torch.device(device.type)
-    return DeviceProperties.create(device)
+    props = DeviceProperties.create(device)
+    if device.type == "cpu":
+        provider = get_triton_cpu_backend(
+            require_riscv=config.cpu_backend == "riscv"
+            or config.triton_backend == "riscv"
+        )
+        if provider is not None:
+            return props._replace(triton_backend=provider)
+    elif device.type == "cuda" and config.triton_backend in ("amd", "nvidia"):
+        return props._replace(triton_backend=config.triton_backend)
+    return props
 
 
 def signature_of(

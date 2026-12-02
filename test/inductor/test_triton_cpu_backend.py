@@ -1,8 +1,11 @@
 # Owner(s): ["module: inductor"]
+import platform
 import unittest
 
+import torch
 from torch._inductor import config
-from torch._inductor.test_case import run_tests
+from torch._inductor.test_case import run_tests, TestCase
+from torch.testing._internal.common_utils import HardwareClassification
 from torch.testing._internal.inductor_utils import HAS_CPU, TRITON_HAS_CPU
 
 
@@ -78,6 +81,30 @@ if HAS_CPU and TRITON_HAS_CPU:
             name,
             unittest.skip("Triton CPU: slow test")(getattr(CpuTritonTests, name)),
         )
+
+
+class RiscvProviderTest(TestCase):
+    hw_classification = HardwareClassification.CPU
+
+    @unittest.skipUnless(
+        platform.machine().lower().startswith("riscv") and TRITON_HAS_CPU,
+        "requires Triton on a RISC-V host",
+    )
+    def test_explicit_provider_fullgraph(self):
+        import triton.backends
+
+        if "riscv" not in triton.backends.backends:
+            self.skipTest("requires the riscv provider")
+        from torch._inductor.utils import run_and_get_code
+
+        x = torch.arange(97, dtype=torch.float32)
+        compiled = torch.compile(
+            torch.add, fullgraph=True, options={"triton_backend": "riscv"}
+        )
+        actual, sources = run_and_get_code(compiled, x, x)
+        self.assertEqual(actual, x + x)
+        self.assertIn("triton_backend='riscv'", "\n".join(sources))
+        self.assertIn(".run(", "\n".join(sources))
 
 
 if __name__ == "__main__":

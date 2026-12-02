@@ -153,8 +153,10 @@ from .simd import (
 )
 from .simd_kernel_features import tiling_scores_suggest_inner_reduction
 from .triton_utils import (
+    _meta_provider,
     config_of,
     equal_1_arg_indices,
+    inductor_meta_for_device,
     is_unaligned_buffer_name,
     select_tile_hint,
     should_unwrap_unspec_arg,
@@ -8089,7 +8091,12 @@ class TritonKernel(SIMDKernel[TritonCSEVariable]):
         kernels on another override this.
         """
         if device_type == "cpu":
+            props = triton_meta_device_props(torch.device("cpu"))
+            if props.triton_backend == "riscv":
+                return "triton_helpers.set_driver_to_cpu('riscv')"
             return "triton_helpers.set_driver_to_cpu()"
+        if device_type == "cuda" and config.triton_backend in ("amd", "nvidia"):
+            return f"triton_helpers.set_driver_to_gpu({config.triton_backend!r})"
         return "triton_helpers.set_driver_to_gpu()"
 
     @classmethod
@@ -8143,8 +8150,13 @@ class TritonKernel(SIMDKernel[TritonCSEVariable]):
 
     @classmethod
     def inductor_meta_common(cls):
+        provider = _meta_provider.get()
         inductor_meta = {
-            "backend_hash": torch.utils._triton.triton_hash_with_backend(),
+            "backend_hash": (
+                torch.utils._triton.triton_hash_with_backend(provider)
+                if provider is not None
+                else torch.utils._triton.triton_hash_with_backend()
+            ),
             "assert_indirect_indexing": config.assert_indirect_indexing,
             "autotune_local_cache": config.autotune_local_cache,
             "autotune_pointwise": config.triton.autotune_pointwise,
@@ -8556,7 +8568,9 @@ class TritonKernel(SIMDKernel[TritonCSEVariable]):
             "mutated_arg_names": mutated_args,
             "optimize_mem": optimize_mem,
             **self.inductor_meta_per_kernel(),
-            **self.inductor_meta_common(),
+            **inductor_meta_for_device(
+                self.inductor_meta_common, triton_meta["device"]
+            ),
         }
 
         # Triton compiler includes equal_to_1 args into constants even

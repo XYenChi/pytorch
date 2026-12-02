@@ -10,6 +10,7 @@ from typing import Any, TypeVar
 from .triton_compat import (
     _log2,
     builtins_use_semantic_kwarg,
+    GPUTarget,
     JITFunction,
     libdevice,
     math,
@@ -36,14 +37,15 @@ def skip_gpu_driver_setup():
         _skip_gpu_driver_setup.reset(token)
 
 
-def set_driver_to_cpu():
+def set_driver_to_cpu(provider: str = "cpu"):
     driver = triton.runtime.driver
-    if backend := triton.backends.backends.get("cpu", None):
-        if isinstance(driver.active, backend.driver):
-            # Don't re-initialize backend if it is already active
-            return
-        driver.set_active(backend.driver())
+    if backend := triton.backends.backends.get(provider):
+        # An explicit provider must also work when Triton has no default driver.
+        if provider != "cpu" or not isinstance(driver.active, backend.driver):
+            driver.set_active(backend.driver())
         return
+    if provider != "cpu":
+        raise RuntimeError(f"Triton CPU provider {provider!r} is not installed")
     # This can be a hard error once triton-cpu is merged into fbcode
     warnings.warn(
         "Could not find an active CPU backend. Generated kernels will not be executable!"
@@ -67,13 +69,25 @@ def _is_backend_active(name, backend):
     return False
 
 
-def set_driver_to_gpu():
+def set_driver_to_gpu(provider: str | None = None):
     if _skip_gpu_driver_setup.get():
         return
 
     driver = triton.runtime.driver
+    if provider is not None:
+        selected = triton.backends.backends.get(provider)
+        if (
+            provider not in ("amd", "nvidia")
+            or selected is None
+            or not _is_backend_active(provider, selected)
+        ):
+            raise RuntimeError(
+                f"Could not activate requested Triton GPU backend {provider!r}"
+            )
+        driver.set_active(selected.driver())
+        return
     for name, backend in triton.backends.backends.items():
-        if _is_backend_active(name, backend) and name != "cpu":
+        if name not in ("cpu", "riscv") and _is_backend_active(name, backend):
             # After https://github.com/triton-lang/triton/commit/b844d519bc5e86edf00fe6b3c6c2d1badcd509a4,
             # `driver.active` can be of `LazyProxy` type and the sign of this - `_obj` attribute.
             if (
@@ -86,6 +100,17 @@ def set_driver_to_gpu():
             driver.set_active(backend.driver())
             return
     raise RuntimeError("Could not find an active GPU backend")
+
+
+def get_compiler_target(device_props, arch):
+    if device_props.triton_backend == "riscv":
+        # A CPU scheduling hint such as warp size 32 is not a hardware target.
+        from triton.backends import backends
+
+        return backends["riscv"].driver().get_current_target()
+    if GPUTarget is None:
+        raise AssertionError("expected GPUTarget to be not None")
+    return GPUTarget(device_props.type, arch, device_props.warp_size_or_default)
 
 
 def get_backend_options_for_target(target, options=None):

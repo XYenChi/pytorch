@@ -797,11 +797,10 @@ class CpuInterface(DeviceInterface):
 
     @staticmethod
     def raise_if_triton_unavailable(device: torch.types.Device = None) -> None:
-        import triton.backends
-
         from torch._dynamo.exc import TritonUnavailableError
+        from torch.utils._triton import has_triton_cpu_backend
 
-        if "cpu" not in triton.backends.backends:
+        if not has_triton_cpu_backend():
             raise TritonUnavailableError("triton not built with the 'cpu' backend")
 
 
