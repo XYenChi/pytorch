@@ -143,6 +143,86 @@ class TestTritonUtils(TestCase):
             self.assertIs(driver.active, selected)
 
     @unittest.skipUnless(triton_utils.has_triton_package(), "requires triton")
+    def test_provider_driver_factory_identity(self):
+        import triton.backends
+        from triton.backends.compiler import GPUTarget
+        from triton.runtime import driver
+
+        class Driver:
+            def get_current_target(self):
+                return GPUTarget("riscv", 0, 0)
+
+        created = []
+
+        def factory():
+            created.append(Driver())
+            return created[-1]
+
+        previous = triton_utils._installed_driver(driver)
+        self.addCleanup(driver.set_active, previous)
+        first = Driver()
+        driver.set_active(first)
+        with (
+            mock.patch.dict(
+                triton.backends.backends, {"riscv": SimpleNamespace(driver=factory)}
+            ),
+            mock.patch.object(driver, "set_active", wraps=driver.set_active) as select,
+        ):
+            triton_utils.set_triton_provider_driver("riscv")
+            triton_utils.set_triton_provider_driver("riscv")
+            self.assertEqual(len(created), 1)
+            self.assertIs(driver.active, created[0])
+            select.assert_called_once_with(created[0])
+
+            proxy = SimpleNamespace(_obj=created[0])
+            driver.set_active(proxy)
+            select.reset_mock()
+            triton_utils.set_triton_provider_driver("riscv")
+            select.assert_not_called()
+
+            # A different registration returning the same class must still win.
+            with mock.patch.dict(
+                triton.backends.backends,
+                {"riscv": SimpleNamespace(driver=lambda: first)},
+            ):
+                self.assertEqual(
+                    triton_utils.triton_provider_target("riscv"),
+                    GPUTarget("riscv", 0, 0),
+                )
+                self.assertEqual(select.call_count, 2)
+                select.assert_has_calls([mock.call(first), mock.call(proxy)])
+                self.assertIs(driver.active, proxy)
+
+    @unittest.skipUnless(triton_utils.has_triton_package(), "requires triton")
+    def test_compiler_cache_requires_triton_target(self):
+        import triton.backends
+        from triton.backends.compiler import GPUTarget
+        from triton.runtime import driver
+
+        previous = triton_utils._installed_driver(driver)
+        self.addCleanup(driver.set_active, previous)
+        original = object()
+        driver.set_active(original)
+        for target in (object(), SimpleNamespace(backend="riscv", arch=0, warp_size=0)):
+            with self.subTest(target=target):
+                with self.assertRaisesRegex(TypeError, "must be a GPUTarget"):
+                    triton_utils.triton_hash_with_backend(target=target)
+                invalid_driver = SimpleNamespace(
+                    get_current_target=mock.Mock(return_value=target)
+                )
+                with mock.patch.dict(
+                    triton.backends.backends,
+                    {"riscv": SimpleNamespace(driver=lambda: invalid_driver)},
+                ):
+                    with self.assertRaisesRegex(TypeError, "must be a GPUTarget"):
+                        triton_utils.triton_backend("riscv")
+                    self.assertIs(driver.active, original)
+
+        with mock.patch.object(GPUTarget, "__hash__", None):
+            with self.assertRaisesRegex(TypeError, "GPUTarget must be hashable"):
+                triton_utils.triton_hash_with_backend(target=GPUTarget("riscv", 0, 0))
+
+    @unittest.skipUnless(triton_utils.has_triton_package(), "requires triton")
     def test_gpu_meta_hash_uses_kernel_device_target(self):
         from triton.backends.compiler import GPUTarget
 
