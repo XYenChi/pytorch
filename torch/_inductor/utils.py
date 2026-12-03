@@ -5296,6 +5296,14 @@ def get_current_backend(device_type: str | None = None) -> str:
 
     if not device_type:
         device_type = V.graph.get_current_device_or_throw().type
+    if device_type == "cpu" and config.cpu_backend == "riscv":
+        raise ValueError("Use triton_provider='riscv' instead of cpu_backend='riscv'")
+    if config.triton_provider is not None:
+        from torch.utils._triton import triton_provider_for_device
+
+        if triton_provider_for_device(config.triton_provider, device_type) is not None:
+            # Schedulers are registered by code generator, not by plugin name.
+            return "triton"
     if device_type == "cpu":
         return config.cpu_backend
     elif device_type == "mps":

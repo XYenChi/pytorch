@@ -6212,7 +6212,7 @@ def _pool_argmax_inner_fn(x, kernel_size, inner_fn):
     supports_logical_index_argreduce = (
         is_triton(x)
         or ir.get_device_type(x) == "mps"
-        or (ir.get_device_type(x) == "cpu" and config.cpu_backend == "cpp")
+        or (ir.get_device_type(x) == "cpu" and get_current_backend("cpu") == "cpp")
     )
     if len(kernel_size) == 1 or not supports_logical_index_argreduce:
         return inner_fn
@@ -7830,7 +7830,7 @@ def _make_reduction_inner(
     supports_logical_index_argreduce = (
         is_triton(x)
         or ir.get_device_type(x) == "mps"
-        or (ir.get_device_type(x) == "cpu" and config.cpu_backend == "cpp")
+        or (ir.get_device_type(x) == "cpu" and get_current_backend("cpu") == "cpp")
     )
     should_compute_logical_index = (
         reduction_type

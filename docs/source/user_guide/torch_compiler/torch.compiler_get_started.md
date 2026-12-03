@@ -40,6 +40,23 @@ is crucial especially for newer GPUs where the bottleneck is memory
 bandwidth (how quickly you can send data to a GPU) rather than compute
 (how quickly your GPU can crunch floating point operations).
 
+To choose an installed Triton provider for an Inductor graph, pass
+`options={"triton_provider": "riscv"}` to `torch.compile`. This selects the
+RISC-V provider for CPU tensors on a RISC-V host. Use `"nvidia"` or `"amd"` for
+CUDA tensors on NVIDIA or ROCm systems respectively. The provider overrides the
+code generator only for the matching device type. Other devices keep their
+configured code generator. With the default value `None`, the normal per-device
+settings apply. For example, `cpu_backend="triton"` prefers a registered generic
+CPU provider, then falls back to the RISC-V provider on a RISC-V host.
+
+The old `triton_riscv` key is a deprecated alias for `triton_provider`.
+Migrate `cpu_backend="riscv"` to `triton_provider="riscv"`. An unknown provider
+name raises `ValueError` when setting compile options. A valid provider with a
+missing plugin or incompatible hardware raises `RuntimeError` when compiling
+for its device. Kernel cache keys now include the Triton target, so existing
+kernels may compile again after an upgrade. Use the same PyTorch build for
+compile workers and cached kernel metadata that carry an explicit provider.
+
 Another major optimization that inductor provides is automatic
 support for CUDA graphs.
 CUDA graphs help eliminate the overhead from launching individual

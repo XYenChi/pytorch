@@ -2935,8 +2935,26 @@ class _TorchCompileInductorWrapper:
             init_backend_registration,
         )
 
+        provider_options = {}
         for key, val in options.items():
             attr_name = key.replace("-", "_")
+            if attr_name in ("triton_provider", "triton_riscv"):
+                from torch.utils._triton import validate_triton_provider_name
+
+                validate_triton_provider_name(val)
+                provider_options[attr_name] = val
+                if len(set(provider_options.values())) > 1:
+                    raise ValueError(
+                        "Conflicting triton_provider and triton_riscv options"
+                    )
+                if attr_name == "triton_riscv":
+                    # Reading a deprecated Config alias emits its once-per-process warning.
+                    getattr(config, attr_name)
+                    attr_name = "triton_provider"
+            elif attr_name == "cpu_backend" and val == "riscv":
+                raise ValueError(
+                    "Use triton_provider='riscv' instead of cpu_backend='riscv'"
+                )
             if attr_name in config._config:  # type: ignore[attr-defined]
                 # core inductor keys take precedence over device namespaces
                 owner_config, target_key = config, attr_name

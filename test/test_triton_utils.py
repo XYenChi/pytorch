@@ -17,13 +17,328 @@ from torch.utils import _triton as triton_utils
 class TestTritonUtils(TestCase):
     hw_classification = HardwareClassification.GENERIC
 
+    def setUp(self):
+        super().setUp()
+        for cached in (
+            triton_utils.get_triton_cpu_backend,
+            triton_utils.triton_provider_for_device,
+        ):
+            cached.cache_clear()
+            self.addCleanup(cached.cache_clear)
+
+    def test_provider_option_names(self):
+        import torch
+        from torch._inductor import config, list_options
+
+        self.assertIn("triton_provider", list_options())
+        with self.assertRaisesRegex(ValueError, "Unknown triton_provider"):
+            torch.compile(torch.add, options={"triton_provider": "unknown"})
+        with self.assertRaisesRegex(ValueError, "instead of cpu_backend"):
+            torch.compile(torch.add, options={"cpu_backend": "riscv"})
+        with (
+            mock.patch.object(
+                config._config["triton_riscv"], "_deprecation_warned", False
+            ),
+            self.assertWarnsRegex(FutureWarning, "Use triton_provider"),
+        ):
+            torch.compile(torch.add, options={"triton_riscv": "riscv"})
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            torch.compile(
+                torch.add, options={"triton_provider": "amd", "triton_riscv": "riscv"}
+            )
+        with config.patch(triton_riscv="riscv"):
+            self.assertEqual(config.triton_provider, "riscv")
+        self.assertIsNone(config.triton_provider)
+
+    def test_provider_validation_is_scoped_to_device(self):
+        import torch
+        from torch._inductor import config
+        from torch._inductor.utils import get_current_backend
+
+        with (
+            mock.patch.object(triton_utils, "validate_triton_provider") as validate,
+            config.patch(cpu_backend="cpp", cuda_backend="halide"),
+        ):
+            for name in ("amd", "nvidia", "riscv"):
+                triton_utils.triton_provider_for_device.cache_clear()
+                with config.patch(triton_provider=name):
+                    other = "cuda" if name == "riscv" else "cpu"
+                    self.assertEqual(
+                        get_current_backend(other),
+                        "halide" if other == "cuda" else "cpp",
+                    )
+                    self.assertEqual(get_current_backend("mps"), "mps")
+                    validate.assert_not_called()
+                    device = "cpu" if name == "riscv" else "cuda"
+                    self.assertEqual(get_current_backend(device), "triton")
+                    self.assertEqual(get_current_backend(device), "triton")
+                    validate.assert_called_once_with(name)
+                    validate.reset_mock()
+        with mock.patch.object(torch.cuda, "is_available", side_effect=AssertionError):
+            torch.compile(torch.add, options={"triton_provider": "nvidia"})
+
+    @unittest.skipUnless(triton_utils.has_triton_package(), "requires triton")
+    def test_driver_target_and_hash_use_active_instance(self):
+        import triton.backends
+        from triton.backends.compiler import GPUTarget
+        from triton.runtime import driver
+
+        import torch
+        from torch._inductor.runtime import triton_helpers
+        from torch._inductor.runtime.hints import DeviceProperties
+
+        class Driver:
+            def __init__(self, arch=1):
+                self.arch = arch
+
+            def get_current_target(inner_self):
+                self.assertIs(driver.active, inner_self)
+                return GPUTarget("riscv", inner_self.arch, 1)
+
+        class OtherDriver:
+            pass
+
+        previous = triton_utils._installed_driver(driver)
+        self.addCleanup(driver.set_active, previous)
+        external = Driver(7)
+        props = DeviceProperties.create(torch.device("cpu"))._replace(
+            triton_backend="riscv"
+        )
+        with (
+            mock.patch.dict(
+                triton.backends.backends, {"riscv": SimpleNamespace(driver=Driver)}
+            ),
+            mock.patch.object(triton_utils, "_triton_backend_for_target") as compiler,
+        ):
+            compiler.return_value.hash.return_value = "same compiler"
+            driver.set_active(external)
+            target = triton_helpers.get_compiler_target(props, 0)
+            self.assertEqual(target.arch, 7)
+            first = triton_utils.triton_hash_with_backend("riscv")
+            self.assertEqual(first, triton_utils.triton_hash_with_backend())
+            external.arch = 8
+            self.assertNotEqual(first, triton_utils.triton_hash_with_backend("riscv"))
+            with mock.patch.object(
+                driver, "set_active", wraps=driver.set_active
+            ) as select:
+                triton_helpers.set_driver_to_cpu("riscv")
+                triton_helpers.set_driver_to_cpu("riscv")
+                select.assert_not_called()
+            other = OtherDriver()
+            driver.set_active(other)
+            self.assertEqual(triton_helpers.get_compiler_target(props, 0).arch, 1)
+            self.assertIs(driver.active, other)
+            with mock.patch.object(
+                Driver, "get_current_target", side_effect=RuntimeError("probe failed")
+            ):
+                with self.assertRaisesRegex(RuntimeError, "probe failed"):
+                    triton_utils.triton_provider_target("riscv")
+                self.assertIs(driver.active, other)
+            driver.set_active(None)
+            self.assertEqual(triton_utils.triton_provider_target("riscv").arch, 1)
+            self.assertIsNone(triton_utils._installed_driver(driver))
+            triton_helpers.set_driver_to_cpu("riscv")
+            selected = driver.active
+            triton_helpers.set_driver_to_cpu("riscv")
+            self.assertIs(driver.active, selected)
+
+    @unittest.skipUnless(triton_utils.has_triton_package(), "requires triton")
+    def test_gpu_meta_hash_uses_kernel_device_target(self):
+        from triton.backends.compiler import GPUTarget
+
+        import torch
+        from torch._inductor import config
+        from torch._inductor.codegen.triton import TritonKernel
+        from torch._inductor.runtime.hints import DeviceProperties
+
+        props = DeviceProperties.create(torch.device("cpu"))
+        with (
+            config.patch(triton_provider="riscv"),
+            mock.patch.object(
+                triton_utils,
+                "triton_provider_target",
+                side_effect=AssertionError("queried active driver"),
+            ),
+            mock.patch.object(
+                triton_utils, "_triton_hash_for_target", return_value="gpu hash"
+            ) as hasher,
+        ):
+            for kind, arch, warp in (
+                ("cuda", 80, 32),
+                ("cuda", 90, 32),
+                ("hip", "gfx942", 64),
+            ):
+                gpu = props._replace(type=kind, cc=arch, warp_size=warp)
+                self.assertEqual(
+                    TritonKernel.inductor_meta_common(gpu)["backend_hash"], "gpu hash"
+                )
+                hasher.assert_called_with(GPUTarget(kind, arch, warp))
+
+    def test_cpu_unavailable_names_both_providers(self):
+        from torch._dynamo.device_interface import CpuInterface
+        from torch._dynamo.exc import TritonUnavailableError
+
+        with mock.patch.object(
+            triton_utils, "has_triton_cpu_backend", return_value=False
+        ):
+            with self.assertRaisesRegex(
+                TritonUnavailableError, "'cpu'.*'riscv'.*RISC-V"
+            ):
+                CpuInterface.raise_if_triton_unavailable()
+
+    def test_old_device_properties_pickle(self):
+        import pickle
+
+        from torch._inductor.runtime.hints import DeviceProperties
+
+        old_fields = ("cpu", 0, 1, 0, None, None, None, None, None, None)
+
+        class Legacy:
+            def __reduce__(self):
+                return DeviceProperties, old_fields
+
+        self.assertIsNone(pickle.loads(pickle.dumps(Legacy())).triton_backend)
+        selected = DeviceProperties(*old_fields, triton_backend="riscv")
+        self.assertEqual(pickle.loads(pickle.dumps(selected)), selected)
+
+    @unittest.skipUnless(triton_utils.has_triton_package(), "requires triton")
+    def test_select_riscv_cpu_provider(self):
+        import triton.backends
+
+        with (
+            mock.patch.object(
+                triton.backends, "backends", {"cpu": object(), "riscv": object()}
+            ),
+            mock.patch.object(triton_utils.platform, "machine", return_value="riscv64"),
+        ):
+            self.assertEqual(triton_utils.get_triton_cpu_backend(), "cpu")
+            self.assertEqual(
+                triton_utils.get_triton_cpu_backend(require_riscv=True), "riscv"
+            )
+            with mock.patch.dict(
+                triton.backends.backends, {"riscv": object()}, clear=True
+            ):
+                triton_utils.get_triton_cpu_backend.cache_clear()
+                self.assertEqual(triton_utils.get_triton_cpu_backend(), "riscv")
+            with mock.patch.dict(
+                triton.backends.backends, {"cpu": object()}, clear=True
+            ):
+                triton_utils.get_triton_cpu_backend.cache_clear()
+                with self.assertRaisesRegex(RuntimeError, "requires a RISC-V host"):
+                    triton_utils.get_triton_cpu_backend(require_riscv=True)
+
+    @unittest.skipUnless(triton_utils.has_triton_package(), "requires triton")
+    def test_explicit_gpu_provider(self):
+        import triton.backends
+        from triton.runtime import driver
+
+        import torch
+        from torch._inductor import config
+        from torch._inductor.codegen.triton import TritonKernel
+        from torch._inductor.runtime import triton_helpers
+        from torch._inductor.runtime.hints import DeviceProperties
+        from torch._inductor.utils import get_current_backend
+
+        drivers = {
+            name: SimpleNamespace(
+                driver=type(name, (), {"is_active": staticmethod(lambda: True)})
+            )
+            for name in ("amd", "nvidia")
+        }
+        previous = triton_utils._installed_driver(driver)
+        self.addCleanup(driver.set_active, previous)
+        with (
+            mock.patch.dict(triton.backends.backends, drivers, clear=True),
+            mock.patch.object(torch.cuda, "is_available", return_value=True),
+        ):
+            for name, hip in (("amd", "7.0"), ("nvidia", None)):
+                with (
+                    mock.patch.object(torch.version, "hip", hip),
+                    config.patch(triton_provider=name),
+                ):
+                    self.assertEqual(get_current_backend("cuda"), "triton")
+                    self.assertEqual(
+                        TritonKernel.gen_driver_setup("cuda"),
+                        f"triton_helpers.set_driver_to_gpu({name!r})",
+                    )
+                    triton_helpers.set_driver_to_gpu(name)
+                    self.assertIsInstance(driver.active, drivers[name].driver)
+                    target_name, arch, warp = (
+                        ("hip", "gfx942", 64) if hip else ("cuda", 90, 32)
+                    )
+                    props = DeviceProperties.create(torch.device("cpu"))._replace(
+                        type=target_name, warp_size=warp, triton_backend=name
+                    )
+                    target = triton_helpers.get_compiler_target(props, arch)
+                    self.assertEqual(
+                        (target.backend, target.arch, target.warp_size),
+                        (target_name, arch, warp),
+                    )
+                    other = "amd" if name == "nvidia" else "nvidia"
+                    with self.assertRaisesRegex(RuntimeError, "matching GPU"):
+                        triton_utils.validate_triton_provider(other)
+
+    @unittest.skipUnless(triton_utils.has_triton_package(), "requires triton")
+    def test_template_meta_hook_with_provider(self):
+        import torch
+        from torch._inductor.codegen.triton import TritonKernel
+        from torch._inductor.codegen.triton_utils import inductor_meta_for_device
+        from torch._inductor.runtime.hints import DeviceProperties
+
+        props = DeviceProperties.create(torch.device("cpu"))._replace(
+            triton_backend="riscv"
+        )
+
+        def extension_hook():
+            return TritonKernel.inductor_meta_common()
+
+        with mock.patch.object(
+            triton_utils, "triton_hash_with_backend", return_value="hash"
+        ) as hasher:
+            self.assertEqual(
+                inductor_meta_for_device(extension_hook, props)["backend_hash"], "hash"
+            )
+            hasher.assert_called_once_with("riscv")
+            from torch._inductor import config
+
+            with config.patch(triton_provider="riscv"):
+                extension_hook()
+                hasher.assert_called_with("riscv")
+                TritonKernel.inductor_meta_common(
+                    device_props=props._replace(triton_backend=None)
+                )
+                hasher.assert_called_with()
+            from torch._inductor.virtualized import V
+
+            with (
+                config.patch(triton_provider="nvidia"),
+                V.set_graph_handler(
+                    SimpleNamespace(current_device=torch.device("cpu"))
+                ),
+                mock.patch(
+                    "torch._inductor.codegen.triton_utils.get_triton_cpu_backend",
+                    return_value="cpu",
+                ),
+            ):
+                extension_hook()
+                hasher.assert_called_with("cpu")
+
+            def explicit_hook(device_props=None):
+                self.assertIs(device_props, props)
+                return TritonKernel.inductor_meta_common(device_props)
+
+            self.assertEqual(
+                inductor_meta_for_device(explicit_hook, props)["backend_hash"], "hash"
+            )
+            hasher.assert_called_with("riscv")
+
     def _run_triton_backend_load_failure(self, exc, env):
         driver_mod = importlib.import_module("triton.runtime.driver")
         fake_driver = SimpleNamespace(
             active=SimpleNamespace(get_current_target=mock.Mock(side_effect=exc))
         )
 
-        triton_utils.triton_backend.cache_clear()
+        triton_utils._triton_backend_for_target.cache_clear()
         try:
             with (
                 mock.patch.object(driver_mod, "driver", fake_driver),
@@ -35,7 +350,7 @@ class TestTritonUtils(TestCase):
                 with self.assertRaises(ImportError) as cm:
                     triton_utils.triton_backend()
         finally:
-            triton_utils.triton_backend.cache_clear()
+            triton_utils._triton_backend_for_target.cache_clear()
 
         return str(cm.exception), cache_dir
 
@@ -81,7 +396,7 @@ class TestTritonUtils(TestCase):
                 )
             )
 
-            triton_utils.triton_backend.cache_clear()
+            triton_utils._triton_backend_for_target.cache_clear()
             try:
                 with (
                     self.subTest(exc_type=exc_type),
@@ -90,7 +405,7 @@ class TestTritonUtils(TestCase):
                     with self.assertRaisesRegex(exc_type, "other failure"):
                         triton_utils.triton_backend()
             finally:
-                triton_utils.triton_backend.cache_clear()
+                triton_utils._triton_backend_for_target.cache_clear()
 
 
 class TestTritonUtilsCUDA(TestCase):
