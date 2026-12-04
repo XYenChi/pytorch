@@ -2937,6 +2937,10 @@ class _TorchCompileInductorWrapper:
 
         for key, val in options.items():
             attr_name = key.replace("-", "_")
+            if attr_name == "triton_provider":
+                from torch.utils._triton import validate_triton_provider_name
+
+                validate_triton_provider_name(val)
             if attr_name in config._config:  # type: ignore[attr-defined]
                 # core inductor keys take precedence over device namespaces
                 owner_config, target_key = config, attr_name
