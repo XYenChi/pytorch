@@ -3435,6 +3435,11 @@ class rocm:
 # Select a Triton plugin by entry-point name. CPU tensors use riscv; CUDA
 # tensors use nvidia or amd (ROCm). None preserves per-device defaults.
 triton_provider: Literal["riscv", "amd", "nvidia"] | None = None
+triton_riscv: Literal["riscv", "amd", "nvidia"] | None = Config(
+    alias="torch._inductor.config.triton_provider",
+    deprecated=True,
+    deprecation_message="Use triton_provider instead.",
+)
 
 # The CPU code generator is independent of Triton plugin registration names.
 cpu_backend: Literal["cpp", "triton", "halide", "pallas"] = "cpp"

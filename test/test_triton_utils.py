@@ -26,6 +26,30 @@ class TestTritonUtils(TestCase):
             cached.cache_clear()
             self.addCleanup(cached.cache_clear)
 
+    def test_provider_option_names(self):
+        import torch
+        from torch._inductor import config, list_options
+
+        self.assertIn("triton_provider", list_options())
+        with self.assertRaisesRegex(ValueError, "Unknown triton_provider"):
+            torch.compile(torch.add, options={"triton_provider": "unknown"})
+        with self.assertRaisesRegex(ValueError, "instead of cpu_backend"):
+            torch.compile(torch.add, options={"cpu_backend": "riscv"})
+        with (
+            mock.patch.object(
+                config._config["triton_riscv"], "_deprecation_warned", False
+            ),
+            self.assertWarnsRegex(FutureWarning, "Use triton_provider"),
+        ):
+            torch.compile(torch.add, options={"triton_riscv": "riscv"})
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            torch.compile(
+                torch.add, options={"triton_provider": "amd", "triton_riscv": "riscv"}
+            )
+        with config.patch(triton_riscv="riscv"):
+            self.assertEqual(config.triton_provider, "riscv")
+        self.assertIsNone(config.triton_provider)
+
     def test_provider_validation_is_scoped_to_device(self):
         import torch
         from torch._inductor import config
