@@ -17,6 +17,53 @@ from torch.utils import _triton as triton_utils
 class TestTritonUtils(TestCase):
     hw_classification = HardwareClassification.GENERIC
 
+    def setUp(self):
+        super().setUp()
+        for cached in (
+            triton_utils.get_triton_cpu_backend,
+            triton_utils.triton_provider_for_device,
+        ):
+            cached.cache_clear()
+            self.addCleanup(cached.cache_clear)
+
+    def test_cpu_unavailable_names_both_providers(self):
+        from torch._dynamo.device_interface import CpuInterface
+        from torch._dynamo.exc import TritonUnavailableError
+
+        with mock.patch.object(
+            triton_utils, "has_triton_cpu_backend", return_value=False
+        ):
+            with self.assertRaisesRegex(
+                TritonUnavailableError, "'cpu'.*'riscv'.*RISC-V"
+            ):
+                CpuInterface.raise_if_triton_unavailable()
+
+    @unittest.skipUnless(triton_utils.has_triton_package(), "requires triton")
+    def test_select_riscv_cpu_provider(self):
+        import triton.backends
+
+        with (
+            mock.patch.object(
+                triton.backends, "backends", {"cpu": object(), "riscv": object()}
+            ),
+            mock.patch.object(triton_utils.platform, "machine", return_value="riscv64"),
+        ):
+            self.assertEqual(triton_utils.get_triton_cpu_backend(), "cpu")
+            self.assertEqual(
+                triton_utils.get_triton_cpu_backend(require_riscv=True), "riscv"
+            )
+            with mock.patch.dict(
+                triton.backends.backends, {"riscv": object()}, clear=True
+            ):
+                triton_utils.get_triton_cpu_backend.cache_clear()
+                self.assertEqual(triton_utils.get_triton_cpu_backend(), "riscv")
+            with mock.patch.dict(
+                triton.backends.backends, {"cpu": object()}, clear=True
+            ):
+                triton_utils.get_triton_cpu_backend.cache_clear()
+                with self.assertRaisesRegex(RuntimeError, "requires a RISC-V host"):
+                    triton_utils.get_triton_cpu_backend(require_riscv=True)
+
     def _run_triton_backend_load_failure(self, exc, env):
         driver_mod = importlib.import_module("triton.runtime.driver")
         fake_driver = SimpleNamespace(
