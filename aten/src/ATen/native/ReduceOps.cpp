@@ -7,6 +7,7 @@
 #include <ATen/Dispatch_v2.h>
 #include <ATen/EmptyTensor.h>
 #include <ATen/MemoryOverlap.h>
+#include <ATen/NamedTensorUtils.h>
 #include <ATen/Parallel.h>
 #include <ATen/WrapDimUtils.h>
 #include <ATen/WrapDimUtilsMulti.h>
@@ -454,6 +455,7 @@ namespace at::native {
 
 DEFINE_DISPATCH(aminmax_stub);
 DEFINE_DISPATCH(aminmax_allreduce_stub);
+DEFINE_DISPATCH(sum_bool_all_stub);
 
 TORCH_IMPL_FUNC(aminmax_out)
 (const Tensor& self,
@@ -1308,6 +1310,31 @@ TORCH_IMPL_FUNC(sum_out)
  bool keepdim,
  std::optional<ScalarType> opt_dtype,
  const Tensor& result) {
+#if defined(__riscv) && \
+    (defined(HAVE_RVV_CPU_DEFINITION) || \
+     (defined(__riscv_v_intrinsic) && __riscv_v_intrinsic >= 12000))
+  if (self.device().is_cpu() && self.layout() == kStrided &&
+      result.device().is_cpu() && result.layout() == kStrided &&
+      self.scalar_type() == kBool && result.scalar_type() == kLong &&
+      !self.is_neg() && result.numel() == 1) {
+#if defined(HAVE_RVV_CPU_DEFINITION)
+    if (get_cpu_capability() == CPUCapability::RVV)
+#endif
+    {
+      if (self.numel() == 0) {
+        result.zero_();
+        return;
+      }
+      at::NoNamesGuard guard;
+      const Tensor contig = self.is_contiguous() ? self : self.contiguous();
+      result.mutable_data_ptr<int64_t>()[0] = sum_bool_all_stub(
+          kCPU,
+          reinterpret_cast<const uint8_t*>(contig.const_data_ptr<bool>()),
+          contig.numel());
+      return;
+    }
+  }
+#endif
   auto iter = meta::make_reduction_from_out_ty(self, result, opt_dim, keepdim, result.scalar_type());
   if (iter.numel() == 0) {
     result.zero_();
